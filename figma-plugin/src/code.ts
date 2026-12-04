@@ -89,7 +89,7 @@ async function picked(): Promise<Picked> {
   if (tops.length > 2) return { set: null, dark: null, message: "Select only 2 things: the light component set and the dark one." };
   if (tops.length === 1) {
     // Both copies are always needed (agreed 4 Dec 2026): a primitive holds 1 colour, so 1 set cannot say what the other theme looks like.
-    lastPair = null;
+    // lastPair is kept, so Swap still works while a layer inside the scanned sets is selected.
     return { set: null, dark: null, message: `Now shift-click the other copy. The plugin needs both the light and the dark component sets, because a primitive holds only 1 colour.` };
   }
   const swaps: Record<string, string> = (await figma.clientStorage.getAsync(SWAPS)) ?? {};
@@ -130,7 +130,18 @@ async function pictures(nodes: any[]): Promise<{ id: string; bytes: Uint8Array |
 const variantsOf = (n: any): any[] => (n?.children ?? []).filter((c: any) => (n.type === "COMPONENT_SET" ? c.type === "COMPONENT" : c.type !== "TEXT"));
 
 /** Read the selection (or the locked sets), scan, and send everything the 3 screens show. */
+/** True when nothing is selected, or everything selected is inside the last scanned sets. */
+function withinLastScan(): boolean {
+  if (!scan) return false;
+  const ids = [scan.set.id, scan.dark?.id].filter(Boolean);
+  return figma.currentPage.selection.every((n: any) => {
+    for (let x = n; x; x = x.parent) if (ids.includes(x.id)) return true;
+    return false;
+  });
+}
+
 async function rescan(withPictures = true) {
+  let kept = false;
   let set: ComponentSetLike | null;
   let dark: NodeLike | null;
   let guessed = false;
@@ -140,14 +151,25 @@ async function rescan(withPictures = true) {
     if (!set) throw new Error("The component set is gone. Go back to Check and select it again.");
   } else {
     const p = await picked();
-    if (!p.set) {
+    if (!p.set && scan && withinLastScan()) {
+      // Clicking away, or on a layer inside the scanned sets, keeps the scan (4 Dec 2026).
+      kept = true;
+      set = (await figma.getNodeByIdAsync(scan.set.id)) as ComponentSetLike | null;
+      dark = scan.dark ? ((await figma.getNodeByIdAsync(scan.dark.id)) as NodeLike | null) : null;
+      if (!set) {
+        scan = null;
+        figma.ui.postMessage({ type: "scan-view", check: null, message: p.message });
+        return;
+      }
+    } else if (!p.set) {
       scan = null;
       figma.ui.postMessage({ type: "scan-view", check: null, message: p.message });
       return;
+    } else {
+      set = p.set;
+      dark = p.dark;
+      guessed = !!p.guessed;
     }
-    set = p.set;
-    dark = p.dark;
-    guessed = !!p.guessed;
   }
   const pair = `${set.id}|${dark?.id ?? ""}`;
   if (options.pair !== pair) options = { pair, parts: {} };
@@ -183,6 +205,7 @@ async function rescan(withPictures = true) {
     summary: summarise(result, input.variables, lastNames["colour-tokens"]),
     checked: { ok: checked.ok, issues: checked.issues },
     locked,
+    kept,
   });
 }
 

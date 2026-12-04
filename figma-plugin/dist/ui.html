@@ -134,6 +134,11 @@
   .fstep .n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; background: var(--figma-color-bg-secondary, #f5f5f5); }
   .fstep.done .n { background: var(--figma-color-bg-success, #14ae5c); color: #fff; }
   .fstep .t { display: grid; gap: 2px; }
+  button.cell.missing { border-style: dashed; }
+  .badge.warn { background: var(--figma-color-bg-warning-tertiary, #fff1c2); color: #6b4e00; align-self: flex-start; white-space: normal; }
+  ul.used { list-style: disc; padding-left: 18px; margin: 0; gap: 2px; }
+  details.wrong summary { font-weight: 500; color: var(--figma-color-text-secondary, #6b6b6b); font-size: 11px; }
+  details.wrong { display: grid; gap: 6px; }
   .badge.ok { background: var(--figma-color-bg-success-tertiary, #cff7d3); color: #0b5d2a; }
 </style>
 </head>
@@ -257,6 +262,7 @@
     let step = "check";
     let check2 = null;
     let message = "Select your light and dark component sets on the canvas.";
+    let kept = false;
     let pictures = /* @__PURE__ */ new Map();
     let view = null;
     let map = null;
@@ -347,6 +353,7 @@
         return;
       }
       const c = check2;
+      if (kept) out.appendChild(status(`Still showing ${c.light.name}${c.dark ? ` and ${c.dark.name}` : ""}. To scan other components, select their 2 sets.`));
       const pair = el("div", "pair-grid");
       pair.appendChild(side("light", c.light));
       pair.appendChild(button("\u21C4 Swap", () => post2({ type: "scan-swap" }), false, !c.dark));
@@ -406,25 +413,27 @@
         const v = view;
         if (v.status === "fine") out.appendChild(status(`${v.title} uses Base semantic tokens in every part, in light and dark. It does not need its own tokens.`, "ok"));
         if (v.status === "own-tokens") out.appendChild(status(`${v.title} already uses its own tokens everywhere. Nothing to change.`, "ok"));
-        if (v.status === "draft") out.appendChild(status(`Some parts use primitives, so ${v.title} gets a full set of ${plural(v.tokens.length, "token")}. See them on the token map.`));
+        if (v.status === "draft") out.appendChild(status(`Some parts use primitives, so ${v.title} gets a full set of its own tokens: ${plural(v.tokens.length, "token")}, each with a light and a dark colour. See them on the token map.`));
         const problems = v.issues.filter((i) => i.severity === "error" || ["scan.new-state", "scan.no-match", "scan.dark-variants", "scan.focus"].includes(i.code));
         if (problems.length) out.appendChild(issueList(problems));
       }
       out.appendChild(footer([], [button("See the token map", () => go("map"), true, (view == null ? void 0 : view.status) !== "draft")]));
     }
     function cellBox(cell, r, i) {
-      const b = el("button", `cell${cell.reused ? " reused" : ""}${(selected == null ? void 0 : selected.row) === r && (selected == null ? void 0 : selected.col) === i ? " sel" : ""}${cell.needsDark || cell.needsLight ? " needs" : ""}`);
+      const flag = cell.missing || !cell.missing && (cell.needsDark || cell.needsLight);
+      const b = el("button", `cell${cell.missing ? " missing" : ""}${(selected == null ? void 0 : selected.row) === r && (selected == null ? void 0 : selected.col) === i ? " sel" : ""}${flag ? " needs" : ""}`);
       b.type = "button";
       b.onclick = () => {
         selected = { row: r, col: i };
         render2();
       };
+      if (cell.missing) b.appendChild(el("span", "badge warn", cell.suggested ? "Not in your design \xB7 check" : "Not in your design \xB7 choose"));
       b.appendChild(tokenName(cell.token));
       const ld = el("span", "ld");
       ld.appendChild(colour(cell.light, cell.light ? `\u2600 ${cell.light.label}` : "\u2600 Choose"));
       ld.appendChild(colour(cell.dark, cell.dark ? `\u263E ${cell.dark.label}` : "\u263E Choose"));
       b.appendChild(ld);
-      b.appendChild(el("span", "was", cell.reused ? "Same as Default" : `Before: ${cell.beforeLight.label === cell.beforeDark.label ? cell.beforeLight.label : `${cell.beforeLight.label} / ${cell.beforeDark.label}`}`));
+      b.appendChild(el("span", "was", cell.missing ? cell.suggested ? "Suggested: transparent" : "Choose its colours" : `Before: ${cell.beforeLight.label === cell.beforeDark.label ? cell.beforeLight.label : `${cell.beforeLight.label} / ${cell.beforeDark.label}`}`));
       return b;
     }
     function picker(token, mode, current) {
@@ -453,12 +462,21 @@
     function detail(cell) {
       const box = el("aside", "detail");
       if (!cell) {
-        box.appendChild(el("p", "hint", "Click a box to see its layers on the canvas and change its part."));
+        box.appendChild(el("p", "hint", "Click a box to see where it is used, its colours before and after, and to show it on the canvas."));
         return box;
       }
       box.appendChild(el("span", "k", "Token"));
       box.appendChild(el("strong", "mono", cell.token));
-      box.appendChild(el("span", "hint", `${title(cell.state)}${cell.reused ? " uses the Default token, because it looks the same" : ""} \xB7 ${cell.published ? "published" : "hidden from publishing"}`));
+      box.appendChild(el("span", "hint", `${title(cell.state)} \xB7 ${cell.published ? "published in Figma" : "hidden from publishing"}`));
+      if (cell.missing) {
+        box.appendChild(
+          el(
+            "p",
+            "hint warn",
+            cell.suggested ? `${title(cell.state)} has no background in your design. The plugin set it to transparent, so the set is complete, and adds this background to the component when it applies the tokens. Is that what you intend? If not, choose other colours.` : `${title(cell.state)} has none of this part in your design. Choose its light and dark colours, so the set is complete.`
+          )
+        );
+      }
       const t = el("div", "cmp");
       t.append(el("span"), el("span", "h", "\u2600 Light"), el("span", "h", "\u263E Dark"));
       t.append(el("span", "h", "Before"), colour(cell.beforeLight.swatch, cell.beforeLight.label), colour(cell.beforeDark.swatch, cell.beforeDark.label));
@@ -466,14 +484,25 @@
       t.append(cell.needsLight ? picker(cell.token, "light", cell.light) : colour(cell.light));
       t.append(cell.needsDark ? picker(cell.token, "dark", cell.dark) : colour(cell.dark));
       box.appendChild(t);
-      if (cell.needsDark) box.appendChild(el("p", "hint warn", "No matching layer in the dark set, so choose the dark colour."));
-      box.appendChild(el("span", "k", `Layers (${cell.layers.length})`));
+      if (cell.needsDark && !cell.missing) box.appendChild(el("p", "hint warn", "No matching layer in the dark set, so choose the dark colour."));
+      if (!cell.layers.length) return box;
+      box.appendChild(el("span", "k", "Used on"));
+      const used = el("ul", "used");
+      for (const l of cell.layers) used.appendChild(el("li", "", l.label.charAt(0).toUpperCase() + l.label.slice(1)));
+      box.appendChild(used);
+      const show = el("div", "row");
+      show.appendChild(button("Show in light", () => post2({ type: "scan-show", nodeIds: cell.layers.map((l) => l.nodeId) })));
+      const darkIds = cell.layers.map((l) => l.darkNodeId).filter((x) => !!x);
+      if (darkIds.length) show.appendChild(button("Show in dark", () => post2({ type: "scan-show", nodeIds: darkIds })));
+      box.appendChild(show);
+      const wrong = el("details", "wrong");
+      wrong.appendChild(el("summary", "", "Wrong part? Change it"));
       const seen = /* @__PURE__ */ new Set();
       for (const l of cell.layers) {
         if (seen.has(l.key)) continue;
         seen.add(l.key);
         const row = el("label", "layer-part");
-        row.appendChild(el("span", "", `${l.name} \xB7 ${l.paint}`));
+        row.appendChild(el("span", "", l.label.charAt(0).toUpperCase() + l.label.slice(1)));
         const sel = document.createElement("select");
         sel.setAttribute("aria-label", `Part for ${l.name}`);
         for (const p of PARTS) {
@@ -488,20 +517,23 @@
           post2({ type: "scan-options", parts: { [l.key]: sel.value } });
         };
         row.appendChild(sel);
-        box.appendChild(row);
+        wrong.appendChild(row);
       }
-      const show = el("div", "row");
-      show.appendChild(button("Show in light", () => post2({ type: "scan-show", nodeIds: cell.layers.map((l) => l.nodeId) })));
-      const darkIds = cell.layers.map((l) => l.darkNodeId).filter((x) => !!x);
-      if (darkIds.length) show.appendChild(button("Show in dark", () => post2({ type: "scan-show", nodeIds: darkIds })));
-      box.appendChild(show);
+      box.appendChild(wrong);
       return box;
     }
     function renderMap(out) {
       var _a, _b, _c;
       if (!view || !map) return;
       const pub = view.tokens.filter((t) => t.published).length;
-      out.appendChild(el("p", "hint", `${plural(view.tokens.length, "token")} for ${view.title}: ${pub} published, ${view.tokens.length - pub} hidden. Rows are parts, columns are states. Grey boxes look the same as Default, so they use the Default token.`));
+      const missing = map.rows.flatMap((r) => r.cells).filter((c) => c == null ? void 0 : c.missing).length;
+      out.appendChild(
+        el(
+          "p",
+          "hint",
+          `${plural(view.tokens.length, "token")} for ${view.title} (${plural(map.rows.length, "part")} \xD7 ${plural(map.states.length, "state")}), each with a light and a dark colour: ${pub} published, ${view.tokens.length - pub} hidden. Rows are parts, columns are states. Click a box for details.${missing ? ` ${plural(missing, "box is", "boxes are")} not in your design yet: check ${missing === 1 ? "it" : "them"} before you accept.` : ""}`
+        )
+      );
       const split = el("div", "split");
       const wrap = el("div", "map-wrap");
       const table = el("table", "map");
@@ -687,6 +719,7 @@
       switch (msg.type) {
         case "scan-view":
           busy = "";
+          kept = !!msg.kept;
           check2 = msg.check;
           if (!msg.check) {
             message = (_a = msg.message) != null ? _a : message;

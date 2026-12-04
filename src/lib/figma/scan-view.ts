@@ -6,7 +6,7 @@
 import { componentCss } from "../tokens/css";
 import { serialiseDtcg } from "../tokens/dtcg";
 import type { Issue, Token } from "../tokens/types";
-import { colourIn, localFirst, draftsToTokens, rgbaToHex, sourceLabel, variablesToTokenSet, withChoices, type Choices, type ScannedLayer, type ScanResult, type ScanStatus, type ScanVariable, type Source } from "./scan";
+import { colourIn, describeLayer, localFirst, draftsToTokens, rgbaToHex, sourceLabel, variablesToTokenSet, withChoices, type Choices, type ScannedLayer, type ScanResult, type ScanStatus, type ScanVariable, type Source } from "./scan";
 
 export interface Swatch {
   hex: string;
@@ -190,8 +190,11 @@ export interface MapCell {
   /** The designer still has to choose a value. */
   needsLight: boolean;
   needsDark: boolean;
+  /** Not in the design in this state: drafted so the set is complete, for the designer to confirm. */
+  missing: boolean;
+  suggested: boolean;
   /** The layers in this box, for Show on canvas and the part menu. */
-  layers: { nodeId: string; darkNodeId?: string; name: string; paint: "Fill" | "Stroke"; key: string; category: string }[];
+  layers: { nodeId: string; darkNodeId?: string; name: string; label: string; paint: "Fill" | "Stroke"; key: string; category: string }[];
 }
 
 /** 1 row of the token map: 1 part (and role). */
@@ -222,7 +225,7 @@ export function tokenMap(result: ScanResult, vars: ScanVariable[], choices: Choi
   const prims = primitiveSwatches(vars);
   const sw = (name: string | null | undefined): Swatch | null => (name ? prims.find((p) => p.label === name) ?? null : null);
   const tokens = new Map(withChoices(result.tokens, choices).map((t) => [t.name, t]));
-  const states = [...new Set(result.changes.map((c) => c.layer.paint.state))].sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
+  const states = [...new Set([...result.changes.map((c) => c.layer.paint.state), ...result.tokens.map((t) => t.state)])].sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
   const rows = new Map<string, MapRow>();
   for (const c of result.changes) {
     const p = c.layer.paint;
@@ -243,11 +246,37 @@ export function tokenMap(result: ScanResult, vars: ScanVariable[], choices: Choi
       beforeDark: { label: before.darkLabel ?? before.label, swatch: before.dark },
       needsLight: !!t && t.needsLight && !t.light,
       needsDark: !!t && t.needsDark && !t.dark,
+      missing: false,
+      suggested: false,
       layers: [],
     };
-    cell.layers.push({ nodeId: p.nodeId, darkNodeId: p.dark?.nodeId, name: p.layerName, paint: p.paint === "fills" ? "Fill" : "Stroke", key: `${p.layerName}|${p.paint}`, category });
+    cell.layers.push({ nodeId: p.nodeId, darkNodeId: p.dark?.nodeId, name: p.layerName, label: describeLayer(p), paint: p.paint === "fills" ? "Fill" : "Stroke", key: `${p.layerName}|${p.paint}`, category });
     row.cells[i] = cell;
     rows.set(key, row);
+  }
+  // Parts missing in a state: drafted so the set is complete, shown for the designer to confirm.
+  for (const t of tokens.values()) {
+    if (!t.missing) continue;
+    const key = [t.category, t.role].filter(Boolean).join("|");
+    const row = rows.get(key);
+    const i = states.indexOf(t.state);
+    if (!row || i === -1) continue;
+    const none = { label: "Not in your design", swatch: null };
+    row.cells[i] = {
+      state: t.state,
+      token: t.name,
+      reused: false,
+      published: t.published,
+      light: sw(t.light),
+      dark: sw(t.dark),
+      beforeLight: none,
+      beforeDark: none,
+      needsLight: true,
+      needsDark: true,
+      missing: true,
+      suggested: !!t.suggested && t.light === "transparent" && t.dark === "transparent",
+      layers: [],
+    };
   }
   const ordered = [...rows.values()].sort((a, b) => (a.role ?? "").localeCompare(b.role ?? "") || CAT_ORDER.indexOf(a.category) - CAT_ORDER.indexOf(b.category));
   return { states, rows: ordered };

@@ -108,15 +108,19 @@ describe("component scan: drafting (the control)", async () => {
   const r = scanComponent(input);
   const get = (name: string) => r.tokens.find((t) => t.name === name)!;
 
-  it("drafts a full set of 8 component tokens, because some parts use primitives", () => {
+  it("drafts a full set: every part in every state, 3 parts x 4 states = 12 tokens (4 Dec)", () => {
     expect(r.status).toBe("draft");
     expect(r.tokens.map((t) => t.name)).toEqual([
       "control-surface-default",
       "control-surface-hover",
       "control-surface-pressed",
+      "control-surface-disabled",
       "control-line-default",
+      "control-line-hover",
+      "control-line-pressed",
       "control-line-disabled",
       "control-content-default",
+      "control-content-hover",
       "control-content-pressed",
       "control-content-disabled",
     ]);
@@ -143,15 +147,11 @@ describe("component scan: drafting (the control)", async () => {
     expect(get("control-surface-default")).toMatchObject({ light: "transparent", dark: "transparent", needsDark: false });
   });
 
-  it("reuses the -default token when a state looks the same as the default", () => {
-    const reused = r.changes.filter((c) => c.reused).map((c) => `${c.layer.paint.state} ${c.layer.category} → ${c.token}`);
-    expect(reused).toEqual([
-      "disabled surface → control-surface-default",
-      "hover line → control-line-default",
-      "pressed line → control-line-default",
-      "hover content → control-content-default",
-    ]);
+  it("gives a state its own token even when it looks the same as Default, because a token names a need (4 Dec)", () => {
+    expect(r.changes.some((c) => c.reused)).toBe(false);
     expect(r.changes).toHaveLength(12);
+    expect(get("control-line-hover")).toMatchObject({ light: "neutral-700", dark: "neutral-100", source: "From line-default" });
+    expect(get("control-surface-disabled")).toMatchObject({ light: "transparent", dark: "transparent" });
   });
 
   it("blocks Create until every dark value is chosen, then passes the token namer checks", () => {
@@ -170,7 +170,7 @@ describe("component scan: drafting (the control)", async () => {
 
   it("sums up what Save and publish, and then Apply to layers, will do", () => {
     const sum = summarise(r, input.variables);
-    expect(sum.sentence).toBe("This creates 8 variables in Colour tokens / Interactive / Control and hides 5 from publishing.");
+    expect(sum.sentence).toBe("This creates 12 variables in Colour tokens / Interactive / Control and hides 9 from publishing.");
     expect(sum.applySentence).toBe("This binds 12 layers across 4 variants to the new variables.");
   });
 
@@ -203,9 +203,9 @@ describe("component scan: writing to Figma", () => {
     expect(fig.resolve(bound, "Light")).toMatchObject(hexToRgba("#D1D1D1")!);
     expect(fig.resolve(bound, "Dark")).toMatchObject(hexToRgba("#3B3B3B")!);
 
-    // Hover line reuses the default token.
+    // Hover line has its own token, with the same colours as the default.
     const line = hoverVariant.children!.find((c) => c.name === "line")!;
-    expect((line.strokes as PaintLike[])[0].boundVariables!.color!.id).toBe(fig.byName("Interactive/Control/Line/line-default")!.id);
+    expect((line.strokes as PaintLike[])[0].boundVariables!.color!.id).toBe(fig.byName("Interactive/Control/Line/line-hover")!.id);
   });
 
   it("finds its own tokens on a second scan, and updates instead of duplicating", async () => {
@@ -348,17 +348,31 @@ describe("component scan: other cases", () => {
     expect(r.tokens[0].figmaPath).toBe("Interactive/Iconbutton/Surface/surface-primary-default");
   });
 
-  it("blocks when the default variant lacks a part that another state has", async () => {
+  it("drafts a part that a state does not have, and asks the designer to choose its colours (4 Dec)", async () => {
     const fig = await file();
     const set = componentSet(fig, "Control", {
       "State=Default": { surface: { fill: P("neutral-200") } },
       "State=Pressed": { surface: { fill: P("neutral-600") }, line: { stroke: S("line-default") } },
     });
+    const input = await readComponentSet(fig, set);
+    const r = scanComponent(input);
+    expect(r.status).toBe("draft");
+    const missing = r.tokens.find((t) => t.name === "control-line-default")!;
+    expect(missing).toMatchObject({ missing: true, suggested: false, light: null, dark: null });
+    const checked = checkDrafts(r, input.variables);
+    expect(checked.ok).toBe(false);
+    expect(checked.issues.find((i) => i.code === "scan.missing-part")?.message).toBe("control-line-default: Default has no border in your design. Choose its light and dark colours.");
+  });
+
+  it("keeps a fill and a border apart, even on a layer named line (4 Dec)", async () => {
+    const fig = await file();
+    const set = componentSet(fig, "Control", {
+      "State=Default": { line: { fill: P("transparent"), stroke: S("line-default") } },
+      "State=Hover": { line: { fill: P("neutral-200"), stroke: S("line-default") } },
+    });
     const r = scanComponent(await readComponentSet(fig, set));
-    expect(r.status).toBe("blocked");
-    expect(r.issues.find((i) => i.code === "scan.default")?.message).toBe(
-      "The default variant has no line layer, so control-line-default has no value. Add a line layer to the default variant.",
-    );
+    expect(codes(r.issues)).not.toContain("scan.conflict");
+    expect(r.layers.map((l) => `${l.paint.paint}:${l.category}`)).toEqual(["fills:surface", "strokes:line", "fills:surface", "strokes:line"]);
   });
 
   it("blocks when 2 layers with the same name in 1 state have different colours", async () => {
@@ -381,7 +395,7 @@ describe("component scan: what the plugin shows", () => {
     expect(hover).toMatchObject({ kind: "primitive", label: "neutral-200", paint: "Fill", sameInBoth: true, light: { hex: "#D1D1D1", label: "neutral-200" }, dark: { hex: "#D1D1D1" } });
     const line = v.layers.find((l) => l.state === "default" && l.category === "line")!;
     expect(line).toMatchObject({ kind: "semantic", label: "line-default", paint: "Stroke", light: { label: "neutral-700" }, dark: { label: "neutral-100" } });
-    expect(v.tokens.map((t) => t.group)).toEqual(["Surface", "Surface", "Surface", "Line", "Line", "Content", "Content", "Content"]);
+    expect(v.tokens.map((t) => t.group)).toEqual(["Surface", "Surface", "Surface", "Surface", "Line", "Line", "Line", "Line", "Content", "Content", "Content", "Content"]);
     expect(v.primitives.find((p) => p.label === "transparent")).toEqual({ label: "transparent", hex: "#00000000" });
   });
 
@@ -389,7 +403,7 @@ describe("component scan: what the plugin shows", () => {
     const fig = await file();
     const input = await readComponentSet(fig, control(fig));
     const done = donePreview(scanComponent(input), input.variables, DARK);
-    expect(done.tokens).toHaveLength(8);
+    expect(done.tokens).toHaveLength(12);
     expect(parseDtcg(done.json).tokens.map((t) => t.name)).toEqual(done.tokens.map((t) => t.name));
     expect(done.css).toContain(".control {");
     expect(done.css).toContain("--control-surface-hover: var(--color-neutral-200);");
@@ -478,12 +492,18 @@ describe("component scan: the structure of the real control (UAL UI Sandbox, 23 
       "control-surface-default",
       "control-surface-hover",
       "control-surface-pressed",
+      "control-surface-disabled",
       "control-line-default",
+      "control-line-hover",
+      "control-line-pressed",
       "control-line-disabled",
       "control-content-default",
+      "control-content-hover",
       "control-content-pressed",
       "control-content-disabled",
     ]);
+    // Disabled has no frame fill: drafted as missing, with transparent suggested.
+    expect(r.tokens.find((t) => t.name === "control-surface-disabled")).toMatchObject({ missing: true, suggested: true, light: "transparent", dark: "transparent" });
     expect(summarise(r, input.variables).applySentence).toBe("This binds 11 layers across 4 variants to the new variables.");
   });
 
@@ -496,7 +516,9 @@ describe("component scan: the structure of the real control (UAL UI Sandbox, 23 
     const hover = set.children[1];
     expect((hover.fills as PaintLike[])[0].boundVariables!.color!.id).toBe(fig.byName("Interactive/Control/Surface/surface-hover")!.id);
     const arrow = hover.children![0].children![1];
-    expect((arrow.fills as PaintLike[])[0].boundVariables!.color!.id).toBe(fig.byName("Interactive/Control/Content/content-default")!.id);
+    expect((arrow.fills as PaintLike[])[0].boundVariables!.color!.id).toBe(fig.byName("Interactive/Control/Content/content-hover")!.id);
+    // The missing Disabled background is added, bound to its token.
+    expect((set.children[3].fills as PaintLike[])[0].boundVariables!.color!.id).toBe(fig.byName("Interactive/Control/Surface/surface-disabled")!.id);
     const mask = hover.children![0].children![0];
     expect((mask.fills as PaintLike[])[0].boundVariables).toBeUndefined();
   });
@@ -508,7 +530,7 @@ describe("component scan: the structure of the real control (UAL UI Sandbox, 23 
       expect(input.issues).toEqual([]);
       const r = scanComponent(input);
       expect(r.status).toBe("draft");
-      expect(r.tokens.every((t) => !t.needsDark && t.dark)).toBe(true);
+      expect(r.tokens.filter((t) => !t.missing).every((t) => !t.needsDark && t.dark)).toBe(true);
       expect(r.tokens).toEqual(withChoices(r.tokens, DARK));
       expect(r.tokens.find((t) => t.name === "control-surface-hover")).toMatchObject({ light: "neutral-200", dark: "neutral-600", fromDarkCopy: true });
       expect(r.layers.some((l) => l.sameInBoth)).toBe(false);
@@ -531,11 +553,12 @@ describe("component scan: the structure of the real control (UAL UI Sandbox, 23 
       const input = await readComponentSet(fig, set, { dark });
       const r = scanComponent(input);
       const published = await publishScan(fig, r.tokens, input.variables);
-      expect(published.created).toHaveLength(8);
+      expect(published.created).toHaveLength(12);
       // Publishing changes no layer.
       expect((set.children[1].fills as PaintLike[])[0].boundVariables!.color!.id).toBe(fig.byName("neutral-200")!.id);
       const bound = await bindScan(fig, set, r, { dark });
-      expect(bound).toEqual({ layers: 11, darkLayers: 11 });
+      // 11 colours in each set, plus the Disabled background added to each.
+      expect(bound).toEqual({ layers: 12, darkLayers: 12 });
       const hoverVar = fig.byName("Interactive/Control/Surface/surface-hover")!.id;
       expect((set.children[1].fills as PaintLike[])[0].boundVariables!.color!.id).toBe(hoverVar);
       expect((dark.children[1].fills as PaintLike[])[0].boundVariables!.color!.id).toBe(hoverVar);
@@ -556,9 +579,10 @@ describe("component scan: the structure of the real control (UAL UI Sandbox, 23 
       const hover = map.rows[0].cells[1]!;
       expect(hover).toMatchObject({ token: "control-surface-hover", reused: false, published: false });
       expect([hover.light?.label, hover.dark?.label, hover.beforeLight.label, hover.beforeDark.label]).toEqual(["neutral-200", "neutral-600", "neutral-200", "neutral-600"]);
-      expect(map.rows[1].cells[1]).toMatchObject({ token: "control-line-default", reused: true });
-      // Disabled has no frame fill, so its surface box is empty.
-      expect(map.rows[0].cells[3]).toBeNull();
+      expect(map.rows[1].cells[1]).toMatchObject({ token: "control-line-hover", reused: false });
+      // Disabled has no frame fill, so its surface box asks the designer to confirm transparent.
+      expect(map.rows[0].cells[3]).toMatchObject({ token: "control-surface-disabled", missing: true, suggested: true, light: { label: "transparent" } });
+      expect(map.rows[0].cells[1]!.layers[0].label).toBe("the component background");
     });
 
     it("refuses to apply before the variables are published", async () => {

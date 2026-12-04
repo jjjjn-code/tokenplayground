@@ -133,6 +133,8 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
   let step: Step = "check";
   let check: CheckInfo | null = null;
   let message = "Select your light and dark component sets on the canvas.";
+  /** The selection changed, but the last scan is kept so nothing is lost (4 Dec 2026). */
+  let kept = false;
   let pictures = new Map<string, string>();
   let view: ScanView | null = null;
   let map: TokenMap | null = null;
@@ -229,6 +231,7 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
       return;
     }
     const c = check;
+    if (kept) out.appendChild(status(`Still showing ${c.light.name}${c.dark ? ` and ${c.dark.name}` : ""}. To scan other components, select their 2 sets.`));
     const pair = el("div", "pair-grid");
     pair.appendChild(side("light", c.light));
     pair.appendChild(button("⇄ Swap", () => post({ type: "scan-swap" }), false, !c.dark));
@@ -291,7 +294,7 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
       const v = view;
       if (v.status === "fine") out.appendChild(status(`${v.title} uses Base semantic tokens in every part, in light and dark. It does not need its own tokens.`, "ok"));
       if (v.status === "own-tokens") out.appendChild(status(`${v.title} already uses its own tokens everywhere. Nothing to change.`, "ok"));
-      if (v.status === "draft") out.appendChild(status(`Some parts use primitives, so ${v.title} gets a full set of ${plural(v.tokens.length, "token")}. See them on the token map.`));
+      if (v.status === "draft") out.appendChild(status(`Some parts use primitives, so ${v.title} gets a full set of its own tokens: ${plural(v.tokens.length, "token")}, each with a light and a dark colour. See them on the token map.`));
       const problems = v.issues.filter((i) => i.severity === "error" || ["scan.new-state", "scan.no-match", "scan.dark-variants", "scan.focus"].includes(i.code));
       if (problems.length) out.appendChild(issueList(problems));
     }
@@ -300,18 +303,20 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
 
   // 2. Token map
   function cellBox(cell: MapCell, r: number, i: number): HTMLElement {
-    const b = el("button", `cell${cell.reused ? " reused" : ""}${selected?.row === r && selected?.col === i ? " sel" : ""}${cell.needsDark || cell.needsLight ? " needs" : ""}`) as HTMLButtonElement;
+    const flag = cell.missing || (!cell.missing && (cell.needsDark || cell.needsLight));
+    const b = el("button", `cell${cell.missing ? " missing" : ""}${selected?.row === r && selected?.col === i ? " sel" : ""}${flag ? " needs" : ""}`) as HTMLButtonElement;
     b.type = "button";
     b.onclick = () => {
       selected = { row: r, col: i };
       render();
     };
+    if (cell.missing) b.appendChild(el("span", "badge warn", cell.suggested ? "Not in your design · check" : "Not in your design · choose"));
     b.appendChild(tokenName(cell.token));
     const ld = el("span", "ld");
     ld.appendChild(colour(cell.light, cell.light ? `☀ ${cell.light.label}` : "☀ Choose"));
     ld.appendChild(colour(cell.dark, cell.dark ? `☾ ${cell.dark.label}` : "☾ Choose"));
     b.appendChild(ld);
-    b.appendChild(el("span", "was", cell.reused ? "Same as Default" : `Before: ${cell.beforeLight.label === cell.beforeDark.label ? cell.beforeLight.label : `${cell.beforeLight.label} / ${cell.beforeDark.label}`}`));
+    b.appendChild(el("span", "was", cell.missing ? (cell.suggested ? "Suggested: transparent" : "Choose its colours") : `Before: ${cell.beforeLight.label === cell.beforeDark.label ? cell.beforeLight.label : `${cell.beforeLight.label} / ${cell.beforeDark.label}`}`));
     return b;
   }
 
@@ -341,12 +346,23 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
   function detail(cell: MapCell | null): HTMLElement {
     const box = el("aside", "detail");
     if (!cell) {
-      box.appendChild(el("p", "hint", "Click a box to see its layers on the canvas and change its part."));
+      box.appendChild(el("p", "hint", "Click a box to see where it is used, its colours before and after, and to show it on the canvas."));
       return box;
     }
     box.appendChild(el("span", "k", "Token"));
     box.appendChild(el("strong", "mono", cell.token));
-    box.appendChild(el("span", "hint", `${title(cell.state)}${cell.reused ? " uses the Default token, because it looks the same" : ""} · ${cell.published ? "published" : "hidden from publishing"}`));
+    box.appendChild(el("span", "hint", `${title(cell.state)} · ${cell.published ? "published in Figma" : "hidden from publishing"}`));
+    if (cell.missing) {
+      box.appendChild(
+        el(
+          "p",
+          "hint warn",
+          cell.suggested
+            ? `${title(cell.state)} has no background in your design. The plugin set it to transparent, so the set is complete, and adds this background to the component when it applies the tokens. Is that what you intend? If not, choose other colours.`
+            : `${title(cell.state)} has none of this part in your design. Choose its light and dark colours, so the set is complete.`,
+        ),
+      );
+    }
     const t = el("div", "cmp");
     t.append(el("span"), el("span", "h", "☀ Light"), el("span", "h", "☾ Dark"));
     t.append(el("span", "h", "Before"), colour(cell.beforeLight.swatch, cell.beforeLight.label), colour(cell.beforeDark.swatch, cell.beforeDark.label));
@@ -354,14 +370,26 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
     t.append(cell.needsLight ? picker(cell.token, "light", cell.light) : colour(cell.light));
     t.append(cell.needsDark ? picker(cell.token, "dark", cell.dark) : colour(cell.dark));
     box.appendChild(t);
-    if (cell.needsDark) box.appendChild(el("p", "hint warn", "No matching layer in the dark set, so choose the dark colour."));
-    box.appendChild(el("span", "k", `Layers (${cell.layers.length})`));
+    if (cell.needsDark && !cell.missing) box.appendChild(el("p", "hint warn", "No matching layer in the dark set, so choose the dark colour."));
+    if (!cell.layers.length) return box;
+    box.appendChild(el("span", "k", "Used on"));
+    const used = el("ul", "used");
+    for (const l of cell.layers) used.appendChild(el("li", "", l.label.charAt(0).toUpperCase() + l.label.slice(1)));
+    box.appendChild(used);
+    const show = el("div", "row");
+    show.appendChild(button("Show in light", () => post({ type: "scan-show", nodeIds: cell.layers.map((l) => l.nodeId) })));
+    const darkIds = cell.layers.map((l) => l.darkNodeId).filter((x): x is string => !!x);
+    if (darkIds.length) show.appendChild(button("Show in dark", () => post({ type: "scan-show", nodeIds: darkIds })));
+    box.appendChild(show);
+    // Rarely needed: the plugin works out the part. Tucked away so it does not distract (4 Dec 2026).
+    const wrong = el("details", "wrong") as HTMLDetailsElement;
+    wrong.appendChild(el("summary", "", "Wrong part? Change it"));
     const seen = new Set<string>();
     for (const l of cell.layers) {
       if (seen.has(l.key)) continue;
       seen.add(l.key);
       const row = el("label", "layer-part");
-      row.appendChild(el("span", "", `${l.name} · ${l.paint}`));
+      row.appendChild(el("span", "", l.label.charAt(0).toUpperCase() + l.label.slice(1)));
       const sel = document.createElement("select");
       sel.setAttribute("aria-label", `Part for ${l.name}`);
       for (const p of PARTS) {
@@ -376,20 +404,23 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
         post({ type: "scan-options", parts: { [l.key]: sel.value } });
       };
       row.appendChild(sel);
-      box.appendChild(row);
+      wrong.appendChild(row);
     }
-    const show = el("div", "row");
-    show.appendChild(button("Show in light", () => post({ type: "scan-show", nodeIds: cell.layers.map((l) => l.nodeId) })));
-    const darkIds = cell.layers.map((l) => l.darkNodeId).filter((x): x is string => !!x);
-    if (darkIds.length) show.appendChild(button("Show in dark", () => post({ type: "scan-show", nodeIds: darkIds })));
-    box.appendChild(show);
+    box.appendChild(wrong);
     return box;
   }
 
   function renderMap(out: HTMLElement) {
     if (!view || !map) return;
     const pub = view.tokens.filter((t) => t.published).length;
-    out.appendChild(el("p", "hint", `${plural(view.tokens.length, "token")} for ${view.title}: ${pub} published, ${view.tokens.length - pub} hidden. Rows are parts, columns are states. Grey boxes look the same as Default, so they use the Default token.`));
+    const missing = map.rows.flatMap((r) => r.cells).filter((c) => c?.missing).length;
+    out.appendChild(
+      el(
+        "p",
+        "hint",
+        `${plural(view.tokens.length, "token")} for ${view.title} (${plural(map.rows.length, "part")} × ${plural(map.states.length, "state")}), each with a light and a dark colour: ${pub} published, ${view.tokens.length - pub} hidden. Rows are parts, columns are states. Click a box for details.${missing ? ` ${plural(missing, "box is", "boxes are")} not in your design yet: check ${missing === 1 ? "it" : "them"} before you accept.` : ""}`,
+      ),
+    );
     const split = el("div", "split");
     const wrap = el("div", "map-wrap");
     const table = el("table", "map");
@@ -573,6 +604,7 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
     switch (msg.type) {
       case "scan-view":
         busy = "";
+        kept = !!msg.kept;
         check = msg.check;
         if (!msg.check) {
           message = msg.message ?? message;

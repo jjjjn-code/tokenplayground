@@ -265,7 +265,7 @@ Agreed on 23 Nov 2026 (handoff note from Jane Ngan). Changed on 24 Nov 2026 afte
 
 1. Every drafted token is named `[component]-[category]-[role]-[state]`, for example `control-surface-hover`. The role is left out when the component has only 1 variant.
 2. Every component token points to a primitive, never to a semantic. A part that used a semantic gets the primitive behind that semantic in each mode. For example, `control-line-default` points to whatever `base-line-default` points to, in each mode.
-3. If a state has the same value as the default in both modes, no new token is made and the layer is bound to the `-default` token.
+3. Every part gets a token in every state, even when a state looks the same as the default (changed 4 Dec 2026: a token names a need, not a colour). 3 parts and 4 states give 12 variables, each with a light and a dark value. A part that a state does not have in the design is drafted too and flagged "Not in your design" on the token map: a missing background is suggested as `transparent` and added to the variant when the tokens are applied; any other missing part asks the designer to choose its colours.
 4. Primitives have no modes, so the dark value of a primitive part comes from the dark duplicate. Only when a layer has no match does the designer choose the dark value before anything is created. The same primitive in both modes is only a warning, because some tokens rightly share 1 (the Promo CTA bar hover uses `orange-700` in both).
 5. `transparent` is a primitive (`#000000` at 0% opacity), so transparent parts never need a raw value.
 6. Icons inside a control use the `content` category. The control's arrow is `control-content-default`, not `icon`.
@@ -279,7 +279,7 @@ Before opening the plugin, the designer does 2 things only: makes the component 
 The plugin window is 920 by 720 pixels on this tab, so light and dark fit side by side.
 
 1. **Check.** The designer selects both sets. Both are always needed (agreed 4 Dec 2026): a primitive holds only 1 colour, so 1 set cannot show what the other theme looks like, and the plugin does not guess. With 1 set selected, it asks for the other copy. The `State` property may be called State or states, in any case, and its options may be in any case. The plugin shows ☀ Light and ☾ Dark side by side with a picture of each variant, and a Swap button. It tells them apart by the Appearance set in Figma (the `Colour tokens` mode), then "dark" in the name, then which one holds the component set; if it still cannot tell, it guesses and asks the designer to check. Swap is remembered for that pair. The component name is an editable field, filled from the set's name without words such as light, dark and copy. If the set has no `State` property, the designer picks each variant's state from a menu (pre-filled in the usual order), and the plugin adds the property when it applies the tokens.
-2. **Token map.** A grid of parts (rows) against states (columns), like the matrix in the token namer. Each box is 1 token: its name, its light and dark colour, and what the layers used before. Boxes that look the same as Default are grey and use the Default token. Clicking a box shows its before and after in light and dark, its layers with a part menu (Surface, Line, Content, Icon), and buttons to show the layers on the canvas in light and in dark. The part is worked out from the layer (a stroke is line, text and icon shapes are content, any other fill is surface; a layer named after a part keeps that part) and the designer can change it. Missing dark values are chosen here. Checks appear under the grid. Button: Accept.
+2. **Token map.** A grid of parts (rows) against states (columns), like the matrix in the token namer. Each box is 1 token: its name, its light and dark colour, and what the layers used before. Boxes that look the same as Default are grey and use the Default token. Clicking a box shows its before and after in light and dark, its layers with a part menu (Surface, Line, Content, Icon), and buttons to show the layers on the canvas in light and in dark. The part is worked out from the layer (a stroke is line, text and icon shapes are content, any other fill is surface; a layer named after a part keeps that part, but a fill is never a border and a border never a background, so a layer named line with a fill gives a surface) and the designer can change it under "Wrong part?". Clicking away from the selection keeps the scan; only selecting 2 other sets starts a new one. Missing dark values are chosen here. Checks appear under the grid. Button: Accept.
 3. **Finish.** 3 actions in order on 1 screen, each with its own button: Create the variables (no layer changes), Apply them to the layers (both sets, plus the State property if named in the plugin), and Send to Token Library. The CSS that Send to code will write can be opened underneath.
 
 **Creating and sending.** Creating the variables, applying them to the layers and sending the tokens to the tool are 3 separate actions on the Finish screen, so the designer can check each one. If the plugin is closed between steps, the next scan finds the variables already made and carries on from the step that is left. The tool receives the tokens through a new endpoint, protected by the existing sync key, and saves them to the token data repo as 1 commit.
@@ -308,7 +308,7 @@ The plugin window is 920 by 720 pixels on this tab, so light and dark fit side b
 | Content | `content-pressed` | `control-content-pressed` | No | From `content-on-inverse` |
 | Content | `content-disabled` | `control-content-disabled` | No | Light `neutral-400`; dark from the dark duplicate |
 
-Reused, not created: the hover line, pressed line, hover content and disabled surface all use the matching `-default` token.
+Since 4 Dec 2026 the control gets 12 tokens, not 8: the states that look the same as the default (hover and pressed line, hover content) get their own tokens, and the disabled surface, which has no fill, is drafted as `transparent` for the designer to confirm.
 
 **Build steps**
 
@@ -320,7 +320,7 @@ Reused, not created: the hover line, pressed line, hover content and disabled su
 5. Done 24 Nov 2026 (tested with a fake Figma, not yet in the sandbox file): read dark values from the dark duplicate, flag variant options the rules do not know, and split Create and sync into Save and publish, Apply to layers, and Send to the tool.
 6. Test run on 2 or 3 more real components to find edge cases, such as interactive states not yet in the rules.
 
-**Done when** scanning the control and its dark duplicate in the sandbox file creates the 8 variables in the right group with no dark value picked by hand, rebinds every layer, leaves the dark theme correct for hover and pressed, and the 8 tokens appear in the tool as unpushed.
+**Done when** scanning the control and its dark duplicate in the sandbox file creates the 12 variables in the right group with no dark value picked by hand, rebinds every layer, leaves the dark theme correct for hover and pressed, and the 8 tokens appear in the tool as unpushed.
 
 ## Phasing and build order
 

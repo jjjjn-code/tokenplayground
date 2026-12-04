@@ -911,6 +911,18 @@
     const n = name.trim().toLowerCase();
     return CATEGORIES.includes(n) ? n : null;
   }
+  function categoryFromName(p) {
+    const c = categoryOfLayer(p.layerName);
+    if (c === "line" && p.paint === "fills") return "surface";
+    if (c === "surface" && p.paint === "strokes") return "line";
+    return c;
+  }
+  function describeLayer(p) {
+    if (p.layerName === "variant frame") return p.paint === "fills" ? "the component background" : "the component border";
+    const inside = p.layerName.match(/^(.*) in (.*)$/);
+    const name = inside ? `"${inside[1]}" (inside ${inside[2]})` : `"${p.layerName}"`;
+    return `${name} ${p.paint === "fills" ? "fill" : "border"}`;
+  }
   function stateRank(s) {
     const i = SUGGESTED_STATES.indexOf(s);
     return i === -1 ? SUGGESTED_STATES.length : i;
@@ -1054,7 +1066,7 @@
     }
   }
   function scanComponent(input, group = DEFAULT_FIGMA_GROUP, chosenParts = {}) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d, _e;
     const component = normaliseComponentName(input.componentName).slug;
     const byId = new Map(input.variables.map((v) => [v.id, v]));
     const issues = [...input.issues];
@@ -1075,12 +1087,12 @@
       }
     }
     const all = input.paints.filter((paint) => !forbidden.has(paint.state)).map((paint) => {
-      var _a2, _b2, _c2, _d;
+      var _a2, _b2, _c2, _d2;
       const source = sourceOf(paint.binding, component, input.variables, byId);
       const darkSource = paint.dark ? sourceOf(paint.dark.binding, component, input.variables, byId) : void 0;
       const noMatch = paint.dark === null;
       const fixed = !darkSource && (source.kind === "primitive" || source.kind === "raw") && !isTransparent(source.value.color);
-      const category = (_d = (_c2 = (_b2 = (_a2 = chosenParts[partKey(paint)]) != null ? _a2 : paint.category) != null ? _b2 : categoryOfLayer(paint.layerName)) != null ? _c2 : paint.autoCategory) != null ? _d : null;
+      const category = (_d2 = (_c2 = (_b2 = (_a2 = chosenParts[partKey(paint)]) != null ? _a2 : paint.category) != null ? _b2 : categoryFromName(paint)) != null ? _c2 : paint.autoCategory) != null ? _d2 : null;
       return { paint, category, source, darkSource, noMatch, sameInBoth: fixed };
     });
     const layers = all.filter((l) => l.category);
@@ -1137,6 +1149,7 @@
       byState.set(l.paint.state, [...(_c = byState.get(l.paint.state)) != null ? _c : [], l]);
       parts.set(g, byState);
     }
+    const hasTransparent = input.variables.some((v) => v.layer === "primitive" && v.token === "transparent");
     const tokens = [];
     const changes = [];
     const ordered = [...parts.entries()].sort(([a], [b]) => {
@@ -1144,58 +1157,54 @@
       const [cb, rb = ""] = b.split("|");
       return ra.localeCompare(rb) || CATEGORY_ORDER.indexOf(ca) - CATEGORY_ORDER.indexOf(cb);
     });
+    const partWord = { surface: "background", line: "border", content: "content (text or icon)", icon: "icon" };
     for (const [g, byState] of ordered) {
       const [category, role] = g.split("|");
-      const label = [category, role].filter(Boolean).join(" ");
       let conflict = false;
       for (const ls of byState.values()) {
         if (new Set(ls.map((l) => signature(l))).size > 1) {
           conflict = true;
+          const which = ls.map((l) => `${describeLayer(l.paint)} (${sourceLabel(l.source)})`).join(" and ");
           issues.push(
             issue2(
               "error",
               "scan.conflict",
-              `In ${ls[0].paint.variant}, the ${category} layers have different colours (${ls.map((l) => sourceLabel(l.source)).join(", ")}). Layers with the same name in 1 state share 1 token. Give them the same colour.`
+              `In ${title3(ls[0].paint.state)}, ${which} are both read as the ${(_d = partWord[category]) != null ? _d : category}, but they have different colours. A part has 1 colour per state. If one of them is a different part, rename that layer in Figma; otherwise give them the same colour.`
             )
           );
         }
       }
       if (conflict) continue;
-      const def = byState.get("default");
-      if (!def) {
-        const name = buildComponentTokenName({ component, category, role, state: "default" });
-        issues.push(issue2("error", "scan.default", `The default variant has no ${label} layer, so ${name} has no value. Add a ${category} layer to the default variant.`, name));
-        continue;
-      }
-      const states = [...byState.keys()].sort((a, b) => stateRank(a) - stateRank(b) || a.localeCompare(b));
-      const defSig = signature(def[0]);
+      const variantsHere = input.variants.filter((v) => {
+        var _a2;
+        return v.state && !forbidden.has(v.state) && ((_a2 = v.role) != null ? _a2 : void 0) === role;
+      });
+      const states = [...new Set(variantsHere.map((v) => v.state))].sort((a, b) => stateRank(a) - stateRank(b) || a.localeCompare(b));
       for (const state of states) {
         const ls = byState.get(state);
-        const reuse = state !== "default" && signature(ls[0]) === defSig;
-        const name = buildComponentTokenName({ component, category, role, state: reuse ? "default" : state });
-        if (!reuse) {
+        const name = buildComponentTokenName({ component, category, role, state });
+        const draft = { name, layer: "component", kind: "color", component, values: {}, status: "active" };
+        const path = figmaPath(draft, group);
+        const base = { name, figmaName: path.split("/").pop(), figmaPath: path, component, category, role, state, published: state === "default" };
+        if (ls) {
           const look = lookWithDark(ls[0]);
           const fromDarkCopy = !!ls[0].darkSource && !sameBinding(ls[0].source, ls[0].darkSource);
-          const draft = { name, layer: "component", kind: "color", component, values: {}, status: "active" };
-          const path = figmaPath(draft, group);
-          tokens.push({
-            name,
-            figmaName: path.split("/").pop(),
-            figmaPath: path,
-            component,
-            category,
-            role,
-            state,
-            published: state === "default",
-            source: look.source,
-            light: look.light,
-            dark: look.dark,
-            needsDark: look.needsDark,
-            needsLight: look.needsLight,
-            fromDarkCopy
-          });
+          tokens.push(__spreadProps(__spreadValues({}, base), { source: look.source, light: look.light, dark: look.dark, needsDark: look.needsDark, needsLight: look.needsLight, fromDarkCopy }));
+          for (const l of ls) changes.push({ layer: l, token: name, reused: false });
+        } else {
+          const suggest = category === "surface" && hasTransparent ? "transparent" : null;
+          tokens.push(__spreadProps(__spreadValues({}, base), {
+            source: `Not in your design: ${title3(state)} has no ${(_e = partWord[category]) != null ? _e : category}.${suggest ? " Suggested: transparent." : ""}`,
+            light: suggest,
+            dark: suggest,
+            needsDark: true,
+            needsLight: true,
+            fromDarkCopy: false,
+            missing: true,
+            suggested: !!suggest,
+            variantIds: variantsHere.filter((v) => v.state === state).map((v) => ({ light: v.id, dark: v.darkId }))
+          }));
         }
-        for (const l of ls) changes.push({ layer: l, token: name, reused: reuse });
       }
     }
     if (issues.some((i) => i.severity === "error")) return result("blocked", tokens, changes);
@@ -1252,7 +1261,17 @@
       if (p && p.layer !== "primitive" || q && q.layer !== "primitive") {
         out.push(issue2("error", "scan.not-primitive", `${d.name} must point to a primitive. Select a primitive, for example neutral-200.`, d.name));
       }
-      if ((d.needsDark || d.fromDarkCopy) && d.light && d.light === d.dark && d.light !== "transparent") {
+      if (d.missing) {
+        out.push(
+          issue2(
+            "warning",
+            "scan.missing-part",
+            d.light && d.dark ? `${d.name}: ${title3(d.state)} has no ${d.category === "surface" ? "background" : d.category} in your design, so it is set to ${d.light === d.dark ? d.light : `${d.light} and ${d.dark}`}. Make sure that this is what you intend, or choose other colours.` : `${d.name}: ${title3(d.state)} has no ${d.category === "line" ? "border" : d.category} in your design. Choose its light and dark colours.`,
+            d.name
+          )
+        );
+      }
+      if ((d.needsDark || d.fromDarkCopy) && !d.missing && d.light && d.light === d.dark && d.light !== "transparent") {
         const where = d.fromDarkCopy && !d.needsDark ? " The dark copy has the same colour as the light component." : "";
         out.push(issue2("warning", "scan.same-primitive", `${d.name} uses ${d.light} in light and dark.${where} This is correct for some tokens, for example a brand colour. Make sure that this is correct.`, d.name));
       }
@@ -1474,8 +1493,9 @@
       const state = namedInPlugin ? slug(named[node.id]) : stateProp ? slug((_f = props[stateProp]) != null ? _f : "") : "";
       const role = roleProp ? slug((_g = props[roleProp]) != null ? _g : "") || void 0 : void 0;
       if ((stateProp || namedInPlugin) && !state) issues.push(issue3("error", "scan.state-value", `The variant ${node.name} has no State value. Give it a State value.`));
-      variants.push({ id: node.id, name: node.name, state, role });
-      const darkVariant = darkRoot ? darkVariantFor(darkRoot, node, vi, lightVariants.length) : null;
+      const darkVariantEarly = darkRoot ? darkVariantFor(darkRoot, node, vi, lightVariants.length) : null;
+      variants.push({ id: node.id, name: node.name, state, role, darkId: darkVariantEarly == null ? void 0 : darkVariantEarly.id });
+      const darkVariant = darkVariantEarly;
       const read = (n, d, layerName, category) => {
         const auto = (field) => autoCategory(n, field);
         if (n.isMask) return;
@@ -1605,10 +1625,10 @@
     return { created, updated };
   }
   async function bindScan(api2, set, result, opts = {}) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     const { collection, dark: darkMode } = await colourTokens(api2, opts);
     const local = (await api2.getLocalVariablesAsync()).filter((v) => v.variableCollectionId === collection.id);
-    const tokens = new Set(result.changes.map((c) => c.token));
+    const tokens = /* @__PURE__ */ new Set([...result.changes.map((c) => c.token), ...result.tokens.filter((t) => t.missing && t.category === "surface").map((t) => t.name)]);
     const byToken = /* @__PURE__ */ new Map();
     for (const t of tokens) {
       const draft = result.tokens.find((d) => d.name === t);
@@ -1647,7 +1667,19 @@
       node[field] = next;
       (_a = opts.onStep) == null ? void 0 : _a.call(opts, "layers", layers + darkLayers, total);
     }
-    (_c = (_b = opts.dark) == null ? void 0 : _b.setExplicitVariableModeForCollection) == null ? void 0 : _c.call(_b, collection, darkMode.modeId);
+    for (const t of result.tokens.filter((x) => x.missing && x.category === "surface")) {
+      const variable = byToken.get(t.name);
+      for (const v of (_b = t.variantIds) != null ? _b : []) {
+        const targets = [[findNode(set, v.light), false], [v.dark && opts.dark ? findNode(opts.dark, v.dark) : null, true]];
+        for (const [node, dark] of targets) {
+          if (!node || !Array.isArray(node.fills) || node.fills.length) continue;
+          node.fills = [api2.setBoundVariableForPaint({ type: "SOLID", color: { r: 0, g: 0, b: 0 } }, "color", variable)];
+          if (dark) darkLayers += 1;
+          else layers += 1;
+        }
+      }
+    }
+    (_d = (_c = opts.dark) == null ? void 0 : _c.setExplicitVariableModeForCollection) == null ? void 0 : _d.call(_c, collection, darkMode.modeId);
     return { layers, darkLayers };
   }
 
@@ -1938,7 +1970,7 @@ ${BLOCK_END}`;
       return name ? (_a2 = prims.find((p) => p.label === name)) != null ? _a2 : null : null;
     };
     const tokens = new Map(withChoices(result.tokens, choices).map((t) => [t.name, t]));
-    const states = [...new Set(result.changes.map((c) => c.layer.paint.state))].sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
+    const states = [.../* @__PURE__ */ new Set([...result.changes.map((c) => c.layer.paint.state), ...result.tokens.map((t) => t.state)])].sort((a, b) => rankOf(a) - rankOf(b) || a.localeCompare(b));
     const rows = /* @__PURE__ */ new Map();
     for (const c of result.changes) {
       const p = c.layer.paint;
@@ -1959,11 +1991,36 @@ ${BLOCK_END}`;
         beforeDark: { label: (_b = before.darkLabel) != null ? _b : before.label, swatch: before.dark },
         needsLight: !!t && t.needsLight && !t.light,
         needsDark: !!t && t.needsDark && !t.dark,
+        missing: false,
+        suggested: false,
         layers: []
       };
-      cell.layers.push({ nodeId: p.nodeId, darkNodeId: (_d = p.dark) == null ? void 0 : _d.nodeId, name: p.layerName, paint: p.paint === "fills" ? "Fill" : "Stroke", key: `${p.layerName}|${p.paint}`, category });
+      cell.layers.push({ nodeId: p.nodeId, darkNodeId: (_d = p.dark) == null ? void 0 : _d.nodeId, name: p.layerName, label: describeLayer(p), paint: p.paint === "fills" ? "Fill" : "Stroke", key: `${p.layerName}|${p.paint}`, category });
       row.cells[i] = cell;
       rows.set(key, row);
+    }
+    for (const t of tokens.values()) {
+      if (!t.missing) continue;
+      const key = [t.category, t.role].filter(Boolean).join("|");
+      const row = rows.get(key);
+      const i = states.indexOf(t.state);
+      if (!row || i === -1) continue;
+      const none = { label: "Not in your design", swatch: null };
+      row.cells[i] = {
+        state: t.state,
+        token: t.name,
+        reused: false,
+        published: t.published,
+        light: sw(t.light),
+        dark: sw(t.dark),
+        beforeLight: none,
+        beforeDark: none,
+        needsLight: true,
+        needsDark: true,
+        missing: true,
+        suggested: !!t.suggested && t.light === "transparent" && t.dark === "transparent",
+        layers: []
+      };
     }
     const ordered = [...rows.values()].sort((a, b) => {
       var _a2, _b2;
@@ -2015,7 +2072,6 @@ ${BLOCK_END}`;
     }
     if (tops.length > 2) return { set: null, dark: null, message: "Select only 2 things: the light component set and the dark one." };
     if (tops.length === 1) {
-      lastPair = null;
       return { set: null, dark: null, message: `Now shift-click the other copy. The plugin needs both the light and the dark component sets, because a primitive holds only 1 colour.` };
     }
     const swaps = (_b = await figma.clientStorage.getAsync(SWAPS)) != null ? _b : {};
@@ -2054,8 +2110,18 @@ ${BLOCK_END}`;
     var _a;
     return ((_a = n == null ? void 0 : n.children) != null ? _a : []).filter((c) => n.type === "COMPONENT_SET" ? c.type === "COMPONENT" : c.type !== "TEXT");
   };
+  function withinLastScan() {
+    var _a;
+    if (!scan) return false;
+    const ids = [scan.set.id, (_a = scan.dark) == null ? void 0 : _a.id].filter(Boolean);
+    return figma.currentPage.selection.every((n) => {
+      for (let x = n; x; x = x.parent) if (ids.includes(x.id)) return true;
+      return false;
+    });
+  }
   async function rescan(withPictures = true) {
     var _a, _b, _c, _d;
+    let kept = false;
     let set;
     let dark;
     let guessed = false;
@@ -2065,14 +2131,24 @@ ${BLOCK_END}`;
       if (!set) throw new Error("The component set is gone. Go back to Check and select it again.");
     } else {
       const p = await picked();
-      if (!p.set) {
+      if (!p.set && scan && withinLastScan()) {
+        kept = true;
+        set = await figma.getNodeByIdAsync(scan.set.id);
+        dark = scan.dark ? await figma.getNodeByIdAsync(scan.dark.id) : null;
+        if (!set) {
+          scan = null;
+          figma.ui.postMessage({ type: "scan-view", check: null, message: p.message });
+          return;
+        }
+      } else if (!p.set) {
         scan = null;
         figma.ui.postMessage({ type: "scan-view", check: null, message: p.message });
         return;
+      } else {
+        set = p.set;
+        dark = p.dark;
+        guessed = !!p.guessed;
       }
-      set = p.set;
-      dark = p.dark;
-      guessed = !!p.guessed;
     }
     const pair = `${set.id}|${(_a = dark == null ? void 0 : dark.id) != null ? _a : ""}`;
     if (options.pair !== pair) options = { pair, parts: {} };
@@ -2108,7 +2184,8 @@ ${BLOCK_END}`;
       map: tokenMap(result, input.variables, choices),
       summary: summarise(result, input.variables, lastNames["colour-tokens"]),
       checked: { ok: checked.ok, issues: checked.issues },
-      locked
+      locked,
+      kept
     });
   }
   figma.on("selectionchange", () => {

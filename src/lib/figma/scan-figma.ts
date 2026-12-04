@@ -311,13 +311,14 @@ export async function readComponentSet(
     const state = namedInPlugin ? slug(named[node.id]) : stateProp ? slug(props[stateProp] ?? "") : "";
     const role = roleProp ? slug(props[roleProp] ?? "") || undefined : undefined;
     if ((stateProp || namedInPlugin) && !state) issues.push(issue("error", "scan.state-value", `The variant ${node.name} has no State value. Give it a State value.`));
-    variants.push({ id: node.id, name: node.name, state, role });
+    const darkVariantEarly = darkRoot ? darkVariantFor(darkRoot, node, vi, lightVariants.length) : null;
+    variants.push({ id: node.id, name: node.name, state, role, darkId: darkVariantEarly?.id });
 
     /**
      * `category` forces a category: the variant frame's fill is surface and
      * its stroke is line; every colour inside an instance (an icon) is content.
      */
-    const darkVariant = darkRoot ? darkVariantFor(darkRoot, node, vi, lightVariants.length) : null;
+    const darkVariant = darkVariantEarly;
     const read = (n: NodeLike, d: NodeLike | null, layerName: string, category: (field: "fills" | "strokes") => string | undefined) => {
       const auto = (field: "fills" | "strokes") => autoCategory(n, field);
       if (n.isMask) return;
@@ -478,7 +479,7 @@ export async function publishScan(api: ScanVariablesApi, drafts: DraftToken[], v
 export async function bindScan(api: ScanVariablesApi, set: ComponentSetLike, result: ScanResult, opts: ScanOptions & Progress & { dark?: NodeLike | null } = {}): Promise<BindResult> {
   const { collection, dark: darkMode } = await colourTokens(api, opts);
   const local = (await api.getLocalVariablesAsync()).filter((v) => v.variableCollectionId === collection.id);
-  const tokens = new Set(result.changes.map((c) => c.token));
+  const tokens = new Set([...result.changes.map((c) => c.token), ...result.tokens.filter((t) => t.missing && t.category === "surface").map((t) => t.name)]);
   const byToken = new Map<string, VariableLike>();
   for (const t of tokens) {
     const draft = result.tokens.find((d) => d.name === t);
@@ -518,6 +519,19 @@ export async function bindScan(api: ScanVariablesApi, set: ComponentSetLike, res
     }
     (node as { fills?: readonly PaintLike[]; strokes?: readonly PaintLike[] })[field] = next;
     opts.onStep?.("layers", layers + darkLayers, total);
+  }
+  // A background that was not in the design (4 Dec 2026): add it to the variant, bound to its token, so the set is complete.
+  for (const t of result.tokens.filter((x) => x.missing && x.category === "surface")) {
+    const variable = byToken.get(t.name)!;
+    for (const v of t.variantIds ?? []) {
+      const targets: [NodeLike | null, boolean][] = [[findNode(set, v.light), false], [v.dark && opts.dark ? findNode(opts.dark, v.dark) : null, true]];
+      for (const [node, dark] of targets) {
+        if (!node || !Array.isArray(node.fills) || node.fills.length) continue;
+        (node as { fills?: readonly PaintLike[] }).fills = [api.setBoundVariableForPaint({ type: "SOLID", color: { r: 0, g: 0, b: 0 } }, "color", variable)];
+        if (dark) darkLayers += 1;
+        else layers += 1;
+      }
+    }
   }
   // The dark copy now uses the same tokens as the component, so it shows dark mode to keep its look.
   opts.dark?.setExplicitVariableModeForCollection?.(collection, darkMode.modeId);

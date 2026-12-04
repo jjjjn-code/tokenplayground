@@ -76,7 +76,7 @@ export const partKey = (p: { layerName: string; paint: "fills" | "strokes" }) =>
 export interface ScanInput {
   /** The component set's name in Figma, for example `Control`. */
   componentName: string;
-  variants: { id: string; name: string; state: string; role?: string }[];
+  variants: { id: string; name: string; state: string; role?: string; darkId?: string }[];
   paints: ScannedPaint[];
   variables: ScanVariable[];
   /** Problems found while reading, for example no `State` property. */
@@ -137,6 +137,12 @@ export interface DraftToken {
   needsLight: boolean;
   /** The dark value was read from the dark copy, so a primitive that is the same in both is worth a check. */
   fromDarkCopy: boolean;
+  /** This part is not in the design in this state (4 Dec 2026): drafted so the set is complete, for the designer to confirm. */
+  missing?: boolean;
+  /** The values were suggested by the plugin (transparent for a missing background). */
+  suggested?: boolean;
+  /** The variants in this state, light and dark, where a missing background can be added. */
+  variantIds?: { light: string; dark?: string }[];
 }
 
 export interface LayerChange {
@@ -199,6 +205,26 @@ const isTransparent = (c: Rgba) => c.a < TRANSPARENT_ALPHA;
 export function categoryOfLayer(name: string): string | null {
   const n = name.trim().toLowerCase();
   return CATEGORIES.includes(n) ? n : null;
+}
+
+/**
+ * The part a layer's name gives, for 1 paint. A fill is never a border and a
+ * border is never a background (4 Dec 2026): on a layer named line, the fill
+ * is the background; on a layer named surface, the stroke is the border.
+ */
+function categoryFromName(p: ScannedPaint): string | null {
+  const c = categoryOfLayer(p.layerName);
+  if (c === "line" && p.paint === "fills") return "surface";
+  if (c === "surface" && p.paint === "strokes") return "line";
+  return c;
+}
+
+/** A layer in plain words, for messages and the token map: Component background, Component border, arrow (inside Icon). */
+export function describeLayer(p: { layerName: string; paint: "fills" | "strokes" }): string {
+  if (p.layerName === "variant frame") return p.paint === "fills" ? "the component background" : "the component border";
+  const inside = p.layerName.match(/^(.*) in (.*)$/);
+  const name = inside ? `"${inside[1]}" (inside ${inside[2]})` : `"${p.layerName}"`;
+  return `${name} ${p.paint === "fills" ? "fill" : "border"}`;
 }
 
 /** States in a steady order: default first, then the suggested states, then any others. */
@@ -425,7 +451,7 @@ export function scanComponent(input: ScanInput, group = DEFAULT_FIGMA_GROUP, cho
       const noMatch = paint.dark === null;
       // Transparent looks the same in every theme, so it is not flagged. A dark copy gives the dark value.
       const fixed = !darkSource && (source.kind === "primitive" || source.kind === "raw") && !isTransparent(source.value.color);
-      const category = chosenParts[partKey(paint)] ?? paint.category ?? categoryOfLayer(paint.layerName) ?? paint.autoCategory ?? null;
+      const category = chosenParts[partKey(paint)] ?? paint.category ?? categoryFromName(paint) ?? paint.autoCategory ?? null;
       return { paint, category, source, darkSource, noMatch, sameInBoth: fixed };
     });
   const layers = all.filter((l) => l.category);
@@ -485,6 +511,7 @@ export function scanComponent(input: ScanInput, group = DEFAULT_FIGMA_GROUP, cho
     byState.set(l.paint.state, [...(byState.get(l.paint.state) ?? []), l]);
     parts.set(g, byState);
   }
+  const hasTransparent = input.variables.some((v) => v.layer === "primitive" && v.token === "transparent");
 
   const tokens: DraftToken[] = [];
   const changes: LayerChange[] = [];
@@ -493,59 +520,56 @@ export function scanComponent(input: ScanInput, group = DEFAULT_FIGMA_GROUP, cho
     const [cb, rb = ""] = b.split("|");
     return ra.localeCompare(rb) || CATEGORY_ORDER.indexOf(ca) - CATEGORY_ORDER.indexOf(cb);
   });
+  const partWord: Record<string, string> = { surface: "background", line: "border", content: "content (text or icon)", icon: "icon" };
   for (const [g, byState] of ordered) {
     const [category, role] = g.split("|") as [string, string | undefined];
-    const label = [category, role].filter(Boolean).join(" ");
     // Every layer of a part in 1 state must look the same, as they will share 1 token.
     let conflict = false;
     for (const ls of byState.values()) {
       if (new Set(ls.map((l) => signature(l))).size > 1) {
         conflict = true;
+        const which = ls.map((l) => `${describeLayer(l.paint)} (${sourceLabel(l.source)})`).join(" and ");
         issues.push(
           issue(
             "error",
             "scan.conflict",
-            `In ${ls[0].paint.variant}, the ${category} layers have different colours (${ls.map((l) => sourceLabel(l.source)).join(", ")}). Layers with the same name in 1 state share 1 token. Give them the same colour.`,
+            `In ${title(ls[0].paint.state)}, ${which} are both read as the ${partWord[category] ?? category}, but they have different colours. A part has 1 colour per state. If one of them is a different part, rename that layer in Figma; otherwise give them the same colour.`,
           ),
         );
       }
     }
     if (conflict) continue;
-    const def = byState.get("default");
-    if (!def) {
-      const name = buildComponentTokenName({ component, category, role, state: "default" });
-      issues.push(issue("error", "scan.default", `The default variant has no ${label} layer, so ${name} has no value. Add a ${category} layer to the default variant.`, name));
-      continue;
-    }
-    const states = [...byState.keys()].sort((a, b) => stateRank(a) - stateRank(b) || a.localeCompare(b));
-    const defSig = signature(def[0]);
+    // A full set (agreed 4 Dec 2026): every part gets a token in every state, even when it looks the same as
+    // Default, because a token names a need, not a colour. A state without this part is drafted too, for the designer to confirm.
+    const variantsHere = input.variants.filter((v) => v.state && !forbidden.has(v.state) && (v.role ?? undefined) === role);
+    const states = [...new Set(variantsHere.map((v) => v.state))].sort((a, b) => stateRank(a) - stateRank(b) || a.localeCompare(b));
     for (const state of states) {
-      const ls = byState.get(state)!;
-      const reuse = state !== "default" && signature(ls[0]) === defSig;
-      const name = buildComponentTokenName({ component, category, role, state: reuse ? "default" : state });
-      if (!reuse) {
+      const ls = byState.get(state);
+      const name = buildComponentTokenName({ component, category, role, state });
+      const draft: Token = { name, layer: "component", kind: "color", component, values: {}, status: "active" };
+      const path = figmaPath(draft, group)!;
+      const base = { name, figmaName: path.split("/").pop()!, figmaPath: path, component, category, role, state, published: state === "default" };
+      if (ls) {
         const look = lookWithDark(ls[0])!;
         const fromDarkCopy = !!ls[0].darkSource && !sameBinding(ls[0].source, ls[0].darkSource);
-        const draft: Token = { name, layer: "component", kind: "color", component, values: {}, status: "active" };
-        const path = figmaPath(draft, group)!;
+        tokens.push({ ...base, source: look.source, light: look.light, dark: look.dark, needsDark: look.needsDark, needsLight: look.needsLight, fromDarkCopy });
+        for (const l of ls) changes.push({ layer: l, token: name, reused: false });
+      } else {
+        // Not in the design: a missing background is most likely see-through, so transparent is suggested.
+        const suggest = category === "surface" && hasTransparent ? "transparent" : null;
         tokens.push({
-          name,
-          figmaName: path.split("/").pop()!,
-          figmaPath: path,
-          component,
-          category,
-          role,
-          state,
-          published: state === "default",
-          source: look.source,
-          light: look.light,
-          dark: look.dark,
-          needsDark: look.needsDark,
-          needsLight: look.needsLight,
-          fromDarkCopy,
+          ...base,
+          source: `Not in your design: ${title(state)} has no ${partWord[category] ?? category}.${suggest ? " Suggested: transparent." : ""}`,
+          light: suggest,
+          dark: suggest,
+          needsDark: true,
+          needsLight: true,
+          fromDarkCopy: false,
+          missing: true,
+          suggested: !!suggest,
+          variantIds: variantsHere.filter((v) => v.state === state).map((v) => ({ light: v.id, dark: v.darkId })),
         });
       }
-      for (const l of ls) changes.push({ layer: l, token: name, reused: reuse });
     }
   }
   if (issues.some((i) => i.severity === "error")) return result("blocked", tokens, changes);
@@ -616,7 +640,19 @@ export function checkDrafts(result: ScanResult, vars: ScanVariable[], choices: C
     if ((p && p.layer !== "primitive") || (q && q.layer !== "primitive")) {
       out.push(issue("error", "scan.not-primitive", `${d.name} must point to a primitive. Select a primitive, for example neutral-200.`, d.name));
     }
-    if ((d.needsDark || d.fromDarkCopy) && d.light && d.light === d.dark && d.light !== "transparent") {
+    if (d.missing) {
+      out.push(
+        issue(
+          "warning",
+          "scan.missing-part",
+          d.light && d.dark
+            ? `${d.name}: ${title(d.state)} has no ${d.category === "surface" ? "background" : d.category} in your design, so it is set to ${d.light === d.dark ? d.light : `${d.light} and ${d.dark}`}. Make sure that this is what you intend, or choose other colours.`
+            : `${d.name}: ${title(d.state)} has no ${d.category === "line" ? "border" : d.category} in your design. Choose its light and dark colours.`,
+          d.name,
+        ),
+      );
+    }
+    if ((d.needsDark || d.fromDarkCopy) && !d.missing && d.light && d.light === d.dark && d.light !== "transparent") {
       const where = d.fromDarkCopy && !d.needsDark ? " The dark copy has the same colour as the light component." : "";
       out.push(issue("warning", "scan.same-primitive", `${d.name} uses ${d.light} in light and dark.${where} This is correct for some tokens, for example a brand colour. Make sure that this is correct.`, d.name));
     }
