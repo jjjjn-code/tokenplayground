@@ -148,6 +148,13 @@ async function readVariables(api: ScanVariablesApi, boundIds: string[], opts: Sc
 
 const isSymbol = (x: unknown): x is symbol => typeof x === "symbol";
 
+/**
+ * True for the variant property that holds the states. Case and spaces do
+ * not matter, and the plural is accepted: State, state, States, states
+ * (found in Jane's test, 4 Dec 2026).
+ */
+export const isStateProperty = (name: string) => /^states?$/i.test(name.trim());
+
 const SHAPES = new Set(["VECTOR", "BOOLEAN_OPERATION", "STAR", "POLYGON", "LINE"]);
 
 /**
@@ -276,7 +283,7 @@ export async function readComponentSet(
   const named = opts.states ?? {};
   const issues: Issue[] = [];
   const defs = Object.entries(set.componentPropertyDefinitions ?? {}).filter(([, d]) => d.type === "VARIANT");
-  const stateProp = defs.find(([n]) => n.trim().toLowerCase() === "state")?.[0];
+  const stateProp = defs.find(([n]) => isStateProperty(n))?.[0];
   const lightKids = set.children.filter((c) => c.type === "COMPONENT");
   const namedInPlugin = !stateProp && lightKids.length > 0 && lightKids.every((c) => named[c.id]);
   if (!stateProp && !namedInPlugin) {

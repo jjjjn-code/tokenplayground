@@ -4,7 +4,7 @@ import { buildSpecs, hexToRgba, planSync } from "@/src/lib/figma/plan";
 import { checkDrafts, draftsToTokens, partKey, scanComponent, summarise, withChoices, type Choices } from "@/src/lib/figma/scan";
 import { donePreview, scanView, tokenMap } from "@/src/lib/figma/scan-view";
 import { parseDtcg } from "@/src/lib/tokens";
-import { applyScan, autoCategory, bindScan, guessStates, publishScan, readComponentSet, suggestComponentName, whichIsDark, writeStates, type ComponentSetLike, type NodeLike, type PaintLike } from "@/src/lib/figma/scan-figma";
+import { applyScan, autoCategory, bindScan, guessStates, isStateProperty, publishScan, readComponentSet, suggestComponentName, whichIsDark, writeStates, type ComponentSetLike, type NodeLike, type PaintLike } from "@/src/lib/figma/scan-figma";
 import { FakeFigma } from "./fake-figma";
 import { codes, dummy } from "./helpers";
 
@@ -284,6 +284,19 @@ describe("component scan: other cases", () => {
     expect(r.tokens.map((t) => t.name)).toContain("iconbutton-surface-hover");
     expect(writeStates(set, null, states)).toBe(4);
     expect(set.children.map((c) => c.name)).toEqual(["State=Default", "State=Hover", "State=Pressed", "State=Disabled"]);
+  });
+
+  it("reads the states from a property called states or State, in any case (4 Dec)", async () => {
+    const fig = await file();
+    // As in Jane's test: property "states", options in any case.
+    const rows = LIGHT_ROWS.map((r, i) => [["default", "Hover", "PRESSED", "Disabled"][i], ...r.slice(1)] as [string, string | null, string, string]);
+    const set = componentSetFromRows(fig, "Icon button", rows, "states");
+    const input = await readComponentSet(fig, set);
+    expect(input.issues).toEqual([]);
+    expect(input.variants.map((v) => [v.state, v.role])).toEqual([["default", undefined], ["hover", undefined], ["pressed", undefined], ["disabled", undefined]]);
+    expect(scanComponent(input).status).toBe("draft");
+    expect(isStateProperty(" State ")).toBe(true);
+    expect(isStateProperty("Property 1")).toBe(false);
   });
 
   it("stops when 2 variants are given the same state", async () => {

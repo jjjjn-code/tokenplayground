@@ -1359,6 +1359,7 @@
     return out;
   }
   var isSymbol = (x) => typeof x === "symbol";
+  var isStateProperty = (name) => /^states?$/i.test(name.trim());
   var SHAPES = /* @__PURE__ */ new Set(["VECTOR", "BOOLEAN_OPERATION", "STAR", "POLYGON", "LINE"]);
   function autoCategory(n, field) {
     if (field === "strokes" && n.type !== "TEXT" && !SHAPES.has(n.type)) return "line";
@@ -1445,7 +1446,7 @@
     const named = (_b = opts.states) != null ? _b : {};
     const issues = [];
     const defs = Object.entries((_c = set.componentPropertyDefinitions) != null ? _c : {}).filter(([, d]) => d.type === "VARIANT");
-    const stateProp = (_d = defs.find(([n]) => n.trim().toLowerCase() === "state")) == null ? void 0 : _d[0];
+    const stateProp = (_d = defs.find(([n]) => isStateProperty(n))) == null ? void 0 : _d[0];
     const lightKids = set.children.filter((c) => c.type === "COMPONENT");
     const namedInPlugin = !stateProp && lightKids.length > 0 && lightKids.every((c) => named[c.id]);
     if (!stateProp && !namedInPlugin) {
@@ -2077,7 +2078,7 @@ ${BLOCK_END}`;
     const pair = `${set.id}|${(_a = dark == null ? void 0 : dark.id) != null ? _a : ""}`;
     if (options.pair !== pair) options = { pair, parts: {} };
     const defs = Object.entries((_b = set.componentPropertyDefinitions) != null ? _b : {}).filter(([, d]) => d.type === "VARIANT");
-    const hasState = defs.some(([n]) => n.trim().toLowerCase() === "state");
+    const hasState = defs.some(([n]) => isStateProperty(n));
     const states = hasState ? void 0 : __spreadValues(__spreadValues({}, guessStates(set)), (_c = options.states) != null ? _c : {});
     const input = await readComponentSet(scanApi(), set, { names: lastNames, dark, states });
     const name = (_d = options.name) != null ? _d : suggestComponentName(set.name);

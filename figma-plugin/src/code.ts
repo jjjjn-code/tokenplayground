@@ -5,7 +5,7 @@
 import { applyPlan, DEFAULT_COLLECTION_NAMES, readExisting, type CollectionNames, type VariablesApi } from "../../src/lib/figma/apply";
 import { buildSpecs, planSync, type SyncPlan } from "../../src/lib/figma/plan";
 import { checkDrafts, scanComponent, summarise, withChoices, type Choices, type ScanInput, type ScanResult } from "../../src/lib/figma/scan";
-import { bindScan, guessStates, publishScan, readComponentSet, suggestComponentName, whichIsDark, writeStates, type ComponentSetLike, type NodeLike, type ScanVariablesApi } from "../../src/lib/figma/scan-figma";
+import { bindScan, guessStates, isStateProperty, publishScan, readComponentSet, suggestComponentName, whichIsDark, writeStates, type ComponentSetLike, type NodeLike, type ScanVariablesApi } from "../../src/lib/figma/scan-figma";
 import { donePreview, scanView, tokenMap } from "../../src/lib/figma/scan-view";
 import { parseDtcg } from "../../src/lib/tokens/dtcg";
 
@@ -153,7 +153,7 @@ async function rescan(withPictures = true) {
   if (options.pair !== pair) options = { pair, parts: {} };
 
   const defs = Object.entries(set.componentPropertyDefinitions ?? {}).filter(([, d]: any) => d.type === "VARIANT");
-  const hasState = defs.some(([n]) => n.trim().toLowerCase() === "state");
+  const hasState = defs.some(([n]) => isStateProperty(n));
   const states = hasState ? undefined : { ...guessStates(set), ...(options.states ?? {}) };
   const input = await readComponentSet(scanApi(), set, { names: lastNames, dark, states });
   const name = options.name ?? suggestComponentName(set.name);
