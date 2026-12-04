@@ -224,7 +224,7 @@ export function createScanUi(opts: { root: HTMLElement; post: (msg: unknown) => 
     if (!check) {
       const box = el("div", "empty-state");
       box.appendChild(el("strong", "", message));
-      box.appendChild(el("p", "hint", "Select the light component set and its dark copy together (shift-click). The dark copy is a duplicate with only the colours changed. To tell them apart, the plugin reads the Appearance you set in Figma, then the names. You can swap them on the next screen."));
+      box.appendChild(el("p", "hint", "Select the light component set and its dark copy together (shift-click). Both are needed: a primitive holds only 1 colour, so 1 set cannot show the other theme. The dark copy is a duplicate with only the colours changed. To tell them apart, the plugin reads the Appearance you set in Figma, then the names. You can swap them if they are the wrong way round."));
       out.appendChild(box);
       return;
     }

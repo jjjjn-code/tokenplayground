@@ -2016,8 +2016,7 @@ ${BLOCK_END}`;
     if (tops.length > 2) return { set: null, dark: null, message: "Select only 2 things: the light component set and the dark one." };
     if (tops.length === 1) {
       lastPair = null;
-      const set2 = setFor(tops[0]);
-      return set2 ? { set: set2, dark: null } : { set: null, dark: null, message: "This is not a component set. Select your light and dark component sets." };
+      return { set: null, dark: null, message: `Now shift-click the other copy. The plugin needs both the light and the dark component sets, because a primitive holds only 1 colour.` };
     }
     const swaps = (_b = await figma.clientStorage.getAsync(SWAPS)) != null ? _b : {};
     const pairKey = [tops[0].id, tops[1].id].sort().join("|");

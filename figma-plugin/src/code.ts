@@ -88,9 +88,9 @@ async function picked(): Promise<Picked> {
   }
   if (tops.length > 2) return { set: null, dark: null, message: "Select only 2 things: the light component set and the dark one." };
   if (tops.length === 1) {
+    // Both copies are always needed (agreed 4 Dec 2026): a primitive holds 1 colour, so 1 set cannot say what the other theme looks like.
     lastPair = null;
-    const set = setFor(tops[0]);
-    return set ? { set, dark: null } : { set: null, dark: null, message: "This is not a component set. Select your light and dark component sets." };
+    return { set: null, dark: null, message: `Now shift-click the other copy. The plugin needs both the light and the dark component sets, because a primitive holds only 1 colour.` };
   }
   const swaps: Record<string, string> = (await figma.clientStorage.getAsync(SWAPS)) ?? {};
   const pairKey = [tops[0].id, tops[1].id].sort().join("|");
